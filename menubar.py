@@ -4,11 +4,13 @@ Dashboard Menubar
 
 Affiche dans la barre de menus macOS :
   - le prochain événement Google Calendar ;
-  - Gmail : nombre de non lus + expéditeur / résumé du dernier ;
-  - Zimbra (UL, IMAP) : idem, section séparée ;
-  - badge sur la cloche : total Gmail + Zimbra (affichage UI) ;
-  - actions : marquer lu / corbeille du mail Gmail/Zimbra affiché (vedette),
+  - mails non lus (Gmail) + expéditeur / résumé du dernier ;
+  - badge sur la cloche : non lus Gmail ;
+  - actions : marquer lu / corbeille du mail affiché (vedette),
     forcer une mise à jour, quitter.
+
+  Zimbra : code conservé ; UI/notifs masquées via SHOW_ZIMBRA_UI (redirection
+  Sésame → Gmail tant que l'IMAP UL est injoignable).
 
 Les données sont lues depuis dashboard.json à la racine du projet
 
@@ -96,6 +98,8 @@ ICON_MENUBAR_HEIGHT: float = 21.0  # hauteur cible ; la largeur suit le ratio du
 URL_GOOGLE_CALENDAR: str = "https://calendar.google.com/calendar/u/0/r"
 URL_GMAIL: str = "https://mail.google.com/mail/u/0/#inbox"
 URL_ZIMBRA: str = "https://mail.etu.univ-lorraine.fr/"
+# shortcut: UI Zimbra off (Sésame → Gmail) ; repasser True si IMAP UL revient
+SHOW_ZIMBRA_UI: bool = False
 
 _WEEKDAYS_FR: tuple[str, ...] = (
     "Lundi", "Mardi", "Mercredi", "Jeudi",
@@ -268,7 +272,7 @@ def _mail_notification_content(
     """Construit title / subtitle / message pour une notif mail native.
 
     Format affiché dans le Centre de notifications :
-      - title    : Gmail | Zimbra
+      - title    : source_label (ex. Mail)
       - subtitle : « Auteur : résumé » (une seule ligne)
 
     Précondition : `source_label` non vide.
@@ -404,9 +408,9 @@ class DashboardMenubar(rumps.App):
             "   📍 —", callback=_open_in_browser(URL_GOOGLE_CALENDAR)
         )
 
-        # ── Gmail ──────────────────────────────────────
+        # ── Mail (Gmail) ───────────────────────────────
         self.mail_gmail = rumps.MenuItem(
-            "✉️ Gmail : —", callback=_open_in_browser(URL_GMAIL)
+            "✉️ —", callback=_open_in_browser(URL_GMAIL)
         )
         self.mail_from = rumps.MenuItem(
             "   👤 —", callback=_open_in_browser(URL_GMAIL)
@@ -415,7 +419,7 @@ class DashboardMenubar(rumps.App):
             "   💬 —", callback=_open_in_browser(URL_GMAIL)
         )
 
-        # ── Zimbra ─────────────────────────────────────
+        # ── Zimbra (conservé ; absent du menu si SHOW_ZIMBRA_UI False)
         self.mail_zimbra = rumps.MenuItem(
             "✉️ Zimbra : —", callback=_open_in_browser(URL_ZIMBRA)
         )
@@ -432,7 +436,7 @@ class DashboardMenubar(rumps.App):
             callback=_open_in_browser(f"file://{DATA_FILE}"),
         )
         self.mail_mark_gmail_btn = rumps.MenuItem(
-            "Marquer last_unread Gmail comme lu",
+            "Marquer last_unread comme lu",
             callback=self.mark_gmail_featured,
         )
         self.mail_mark_zimbra_btn = rumps.MenuItem(
@@ -440,7 +444,7 @@ class DashboardMenubar(rumps.App):
             callback=self.mark_zimbra_featured,
         )
         self.mail_trash_gmail_btn = rumps.MenuItem(
-            "Supprimer last_unread Gmail", callback=self.trash_gmail_featured
+            "Supprimer last_unread", callback=self.trash_gmail_featured
         )
         self.mail_trash_zimbra_btn = rumps.MenuItem(
             "Supprimer last_unread Zimbra", callback=self.trash_zimbra_featured
@@ -450,7 +454,7 @@ class DashboardMenubar(rumps.App):
         )
         self.quit_btn = rumps.MenuItem("Quitter", callback=rumps.quit_application)
 
-        self.menu = [
+        menu_items: list = [
             self.event_title,
             self.event_time,
             self.event_location,
@@ -459,19 +463,35 @@ class DashboardMenubar(rumps.App):
             self.mail_from,
             self.mail_summary,
             None,
-            self.mail_zimbra,
-            self.zimbra_from,
-            self.zimbra_summary,
-            None,
-            self.last_updated_btn,
-            self.mail_mark_gmail_btn,
-            self.mail_mark_zimbra_btn,
-            self.mail_trash_gmail_btn,
-            self.mail_trash_zimbra_btn,
-            self.force_update_btn,
-            None,
-            self.quit_btn,
         ]
+        if SHOW_ZIMBRA_UI:
+            menu_items.extend(
+                [
+                    self.mail_zimbra,
+                    self.zimbra_from,
+                    self.zimbra_summary,
+                    None,
+                ]
+            )
+        menu_items.extend(
+            [
+                self.last_updated_btn,
+                self.mail_mark_gmail_btn,
+            ]
+        )
+        if SHOW_ZIMBRA_UI:
+            menu_items.append(self.mail_mark_zimbra_btn)
+        menu_items.append(self.mail_trash_gmail_btn)
+        if SHOW_ZIMBRA_UI:
+            menu_items.append(self.mail_trash_zimbra_btn)
+        menu_items.extend(
+            [
+                self.force_update_btn,
+                None,
+                self.quit_btn,
+            ]
+        )
+        self.menu = menu_items
 
         self._start_refresh_timer()
         self._start_update_timer()
@@ -777,7 +797,7 @@ class DashboardMenubar(rumps.App):
         if self._mark_gmail_busy:
             return
         self._mark_gmail_busy = True
-        self.mail_mark_gmail_btn.title = "Marquer last_unread Gmail comme lu…"
+        self.mail_mark_gmail_btn.title = "Marquer last_unread comme lu…"
         self.mail_mark_gmail_btn.set_callback(None)
         threading.Thread(target=self._mark_gmail_worker, daemon=True).start()
 
@@ -795,7 +815,7 @@ class DashboardMenubar(rumps.App):
         if self._trash_gmail_busy:
             return
         self._trash_gmail_busy = True
-        self.mail_trash_gmail_btn.title = "Supprimer last_unread Gmail…"
+        self.mail_trash_gmail_btn.title = "Supprimer last_unread…"
         self.mail_trash_gmail_btn.set_callback(None)
         threading.Thread(target=self._trash_gmail_worker, daemon=True).start()
 
@@ -817,7 +837,7 @@ class DashboardMenubar(rumps.App):
         )
         err: str = ""
         if not message_id:
-            err = "Aucun mail Gmail affiché."
+            err = "Aucun mail affiché."
         else:
             try:
                 mark_gmail_message_read(message_id)
@@ -827,7 +847,7 @@ class DashboardMenubar(rumps.App):
         if err:
             def _fail() -> None:
                 self._restore_mark_gmail_btn()
-                mac_notify.deliver("update-status", "⚠️ Lu Gmail", err)
+                mac_notify.deliver("update-status", "⚠️ Lu", err)
 
             self._run_on_main(_fail)
             return
@@ -888,7 +908,7 @@ class DashboardMenubar(rumps.App):
         )
         err: str = ""
         if not message_id:
-            err = "Aucun mail Gmail affiché."
+            err = "Aucun mail affiché."
         else:
             try:
                 trash_gmail_message(message_id)
@@ -898,7 +918,7 @@ class DashboardMenubar(rumps.App):
         if err:
             def _fail() -> None:
                 self._restore_trash_gmail_btn()
-                mac_notify.deliver("update-status", "⚠️ Corbeille Gmail", err)
+                mac_notify.deliver("update-status", "⚠️ Corbeille", err)
 
             self._run_on_main(_fail)
             return
@@ -949,7 +969,7 @@ class DashboardMenubar(rumps.App):
 
     def _restore_mark_gmail_btn(self) -> None:
         self._mark_gmail_busy = False
-        self.mail_mark_gmail_btn.title = "Marquer last_unread Gmail comme lu"
+        self.mail_mark_gmail_btn.title = "Marquer last_unread comme lu"
         self.mail_mark_gmail_btn.set_callback(self.mark_gmail_featured)
 
     def _restore_mark_zimbra_btn(self) -> None:
@@ -959,7 +979,7 @@ class DashboardMenubar(rumps.App):
 
     def _restore_trash_gmail_btn(self) -> None:
         self._trash_gmail_busy = False
-        self.mail_trash_gmail_btn.title = "Supprimer last_unread Gmail"
+        self.mail_trash_gmail_btn.title = "Supprimer last_unread"
         self.mail_trash_gmail_btn.set_callback(self.trash_gmail_featured)
 
     def _restore_trash_zimbra_btn(self) -> None:
@@ -1068,9 +1088,6 @@ class DashboardMenubar(rumps.App):
         gmail_source_error: bool = (
             show_setup_alerts and data.get("gmail_status") == "error"
         )
-        zimbra_source_error: bool = (
-            show_setup_alerts and data.get("zimbra_status") == "error"
-        )
         event: Optional[dict] = _extract_event(data)
         if event is None:
             cal_title: str = "📅 Aucun événement à venir"
@@ -1105,11 +1122,11 @@ class DashboardMenubar(rumps.App):
                 f"   📍 {location}" if location else "   📍 Pas de lieu"
             )
 
-        # ── Gmail ─────────────────────────────────────
+        # ── Mail (Gmail) ──────────────────────────────
         gmail_shown: int = int(data.get("unread_gmail", 0))
 
         gmail_title: str = (
-            f"✉️ Gmail : {gmail_shown} non lu{'s' if gmail_shown > 1 else ''}"
+            f"✉️ {gmail_shown} non lu{'s' if gmail_shown > 1 else ''}"
         )
         if offline:
             gmail_title += " ✈️"
@@ -1137,38 +1154,43 @@ class DashboardMenubar(rumps.App):
             self.mail_from.title = "   👤 —"
             self.mail_summary.title = "   💬 —"
 
-        # ── Zimbra ────────────────────────────────────
+        # ── Zimbra (UI optionnelle) ────────────────────
         zimbra_shown: int = int(data.get("unread_zimbra", 0))
-
-        zimbra_title: str = (
-            f"✉️ Zimbra : {zimbra_shown} non lu{'s' if zimbra_shown > 1 else ''}"
-        )
-        if offline:
-            zimbra_title += " ✈️"
-        elif zimbra_source_error:
-            zimbra_title += " ⚠️"
-        self.mail_zimbra.title = zimbra_title
-
-        latest_z: object = data.get("latest_unread_zimbra")
-        if isinstance(latest_z, dict) and zimbra_shown > 0:
-            z_sender: str = _format_mail_sender(str(latest_z.get("from", "")))
-            z_summary: str = (
-                str(latest_z.get("summary", "")).strip()
-                or str(latest_z.get("subject", "")).strip()
-                or "(sans objet)"
+        if SHOW_ZIMBRA_UI:
+            zimbra_source_error: bool = (
+                show_setup_alerts and data.get("zimbra_status") == "error"
             )
-            if len(z_sender) > 60:
-                z_sender = z_sender[:57] + "…"
-            if len(z_summary) > 70:
-                z_summary = z_summary[:67] + "…"
-            self.zimbra_from.title = f"   👤 {z_sender}"
-            self.zimbra_summary.title = f"   💬 {z_summary}"
-        else:
-            self.zimbra_from.title = "   👤 —"
-            self.zimbra_summary.title = "   💬 —"
+            zimbra_title: str = (
+                f"✉️ Zimbra : {zimbra_shown} non lu{'s' if zimbra_shown > 1 else ''}"
+            )
+            if offline:
+                zimbra_title += " ✈️"
+            elif zimbra_source_error:
+                zimbra_title += " ⚠️"
+            self.mail_zimbra.title = zimbra_title
 
-        # ── Badge cloche : Gmail + Zimbra ─────────────
-        total_shown: int = gmail_shown + zimbra_shown
+            latest_z: object = data.get("latest_unread_zimbra")
+            if isinstance(latest_z, dict) and zimbra_shown > 0:
+                z_sender: str = _format_mail_sender(str(latest_z.get("from", "")))
+                z_summary: str = (
+                    str(latest_z.get("summary", "")).strip()
+                    or str(latest_z.get("subject", "")).strip()
+                    or "(sans objet)"
+                )
+                if len(z_sender) > 60:
+                    z_sender = z_sender[:57] + "…"
+                if len(z_summary) > 70:
+                    z_summary = z_summary[:67] + "…"
+                self.zimbra_from.title = f"   👤 {z_sender}"
+                self.zimbra_summary.title = f"   💬 {z_summary}"
+            else:
+                self.zimbra_from.title = "   👤 —"
+                self.zimbra_summary.title = "   💬 —"
+
+        # ── Badge cloche ──────────────────────────────
+        total_shown: int = (
+            gmail_shown + zimbra_shown if SHOW_ZIMBRA_UI else gmail_shown
+        )
         self.title = str(total_shown) if total_shown > 0 else ""
         last_upd: str = str(data.get("last_updated", ""))
         json_age: Optional[float] = self._dashboard_json_age_seconds()
@@ -1207,22 +1229,23 @@ class DashboardMenubar(rumps.App):
             else:
                 self.mail_trash_gmail_btn.set_callback(None)
 
-        latest_z_btn: object = data.get("latest_unread_zimbra")
-        can_act_z: bool = (
-            zimbra_shown > 0
-            and isinstance(latest_z_btn, dict)
-            and bool(str(latest_z_btn.get("id", "")).strip())
-        )
-        if not self._mark_zimbra_busy:
-            if can_act_z:
-                self.mail_mark_zimbra_btn.set_callback(self.mark_zimbra_featured)
-            else:
-                self.mail_mark_zimbra_btn.set_callback(None)
-        if not self._trash_zimbra_busy:
-            if can_act_z:
-                self.mail_trash_zimbra_btn.set_callback(self.trash_zimbra_featured)
-            else:
-                self.mail_trash_zimbra_btn.set_callback(None)
+        if SHOW_ZIMBRA_UI:
+            latest_z_btn: object = data.get("latest_unread_zimbra")
+            can_act_z: bool = (
+                zimbra_shown > 0
+                and isinstance(latest_z_btn, dict)
+                and bool(str(latest_z_btn.get("id", "")).strip())
+            )
+            if not self._mark_zimbra_busy:
+                if can_act_z:
+                    self.mail_mark_zimbra_btn.set_callback(self.mark_zimbra_featured)
+                else:
+                    self.mail_mark_zimbra_btn.set_callback(None)
+            if not self._trash_zimbra_busy:
+                if can_act_z:
+                    self.mail_trash_zimbra_btn.set_callback(self.trash_zimbra_featured)
+                else:
+                    self.mail_trash_zimbra_btn.set_callback(None)
 
     def _sync_mail_notifications(
         self,
@@ -1350,16 +1373,21 @@ class DashboardMenubar(rumps.App):
                 if gid and gid in gmail_ids:
                     self._active_gmail_id = gid
                     _, self._active_gmail_body, _ = _mail_notification_content(
-                        "Gmail", latest_g
+                        "Mail", latest_g
                     )
-            latest_z: object = data.get("latest_unread_zimbra")
-            if isinstance(latest_z, dict):
-                zid: str = str(latest_z.get("id", "")).strip()
-                if zid and zid in zimbra_ids:
-                    self._active_zimbra_id = zid
-                    _, self._active_zimbra_body, _ = _mail_notification_content(
-                        "Zimbra", latest_z
-                    )
+            if SHOW_ZIMBRA_UI:
+                latest_z: object = data.get("latest_unread_zimbra")
+                if isinstance(latest_z, dict):
+                    zid: str = str(latest_z.get("id", "")).strip()
+                    if zid and zid in zimbra_ids:
+                        self._active_zimbra_id = zid
+                        _, self._active_zimbra_body, _ = _mail_notification_content(
+                            "Zimbra", latest_z
+                        )
+            else:
+                mac_notify.remove("zimbra-current")
+                self._active_zimbra_id = ""
+                self._active_zimbra_body = ""
             self._gmail_banner_live = False
             self._zimbra_banner_live = False
             self._notif_initialized = True
@@ -1371,7 +1399,7 @@ class DashboardMenubar(rumps.App):
                 self._gmail_banner_live,
             ) = self._sync_mail_notifications(
                 prefix="gmail",
-                source_label="Gmail",
+                source_label="Mail",
                 current_ids=gmail_ids,
                 seen=self._seen_gmail_ids,
                 active_id=self._active_gmail_id,
@@ -1380,22 +1408,29 @@ class DashboardMenubar(rumps.App):
                 banner_live=self._gmail_banner_live,
                 latest=data.get("latest_unread"),
             )
-            (
-                self._active_zimbra_id,
-                self._active_zimbra_body,
-                self._notif_defer_zimbra,
-                self._zimbra_banner_live,
-            ) = self._sync_mail_notifications(
-                prefix="zimbra",
-                source_label="Zimbra",
-                current_ids=zimbra_ids,
-                seen=self._seen_zimbra_ids,
-                active_id=self._active_zimbra_id,
-                last_body=self._active_zimbra_body,
-                defer_count=self._notif_defer_zimbra,
-                banner_live=self._zimbra_banner_live,
-                latest=data.get("latest_unread_zimbra"),
-            )
+            if SHOW_ZIMBRA_UI:
+                (
+                    self._active_zimbra_id,
+                    self._active_zimbra_body,
+                    self._notif_defer_zimbra,
+                    self._zimbra_banner_live,
+                ) = self._sync_mail_notifications(
+                    prefix="zimbra",
+                    source_label="Zimbra",
+                    current_ids=zimbra_ids,
+                    seen=self._seen_zimbra_ids,
+                    active_id=self._active_zimbra_id,
+                    last_body=self._active_zimbra_body,
+                    defer_count=self._notif_defer_zimbra,
+                    banner_live=self._zimbra_banner_live,
+                    latest=data.get("latest_unread_zimbra"),
+                )
+            elif self._zimbra_banner_live or self._active_zimbra_id:
+                mac_notify.remove("zimbra-current")
+                self._active_zimbra_id = ""
+                self._active_zimbra_body = ""
+                self._zimbra_banner_live = False
+                self._notif_defer_zimbra = 0
 
         event: Optional[dict] = _extract_event(data)
         if event is not None:

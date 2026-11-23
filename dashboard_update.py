@@ -4,7 +4,7 @@ Dashboard Update — Collecte Calendar / Gmail / Zimbra
 
 Collecte :
   - Google Calendar et Gmail via gws CLI ;
-  - Zimbra (messagerie UL) via IMAP (zimbra_unread.fetch_zimbra_mailbox).
+  - Zimbra (messagerie UL) via IMAP si COLLECT_ZIMBRA (sinon status disabled).
 
 Écrit le résultat dans dashboard.json, puis appelle summarize_mail.main()
 in-process si un dernier mail (Gmail ou Zimbra) n'a pas encore de résumé
@@ -38,6 +38,8 @@ load_project_env()
 DATA_FILE: str = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dashboard.json")
 MAX_EVENTS: int = 2
 MAX_UNREAD: int = 100
+# shortcut: IMAP UL injoignable / Sésame→Gmail ; True pour réactiver la collecte
+COLLECT_ZIMBRA: bool = False
 
 def _gws_env() -> dict:
     env: dict = os.environ.copy()
@@ -283,6 +285,8 @@ def main() -> None:
     # ── Zimbra (IMAP) ──
     # Même philosophie que Gmail : en cas d'échec (login, réseau, IMAP off),
     # on préserve l'état précédent plutôt que d'afficher 0 à tort.
+    # COLLECT_ZIMBRA False : pas d'IMAP, status disabled, champs vidés (pas de
+    # ghost summarize / badge). Code + credentials .env conservés.
     z_user: Optional[str] = os.environ.get("ZIMBRA_USER")
     z_pass: Optional[str] = os.environ.get("ZIMBRA_PASS")
     unread_zimbra: int = int(previous.get("unread_zimbra", 0))
@@ -290,9 +294,13 @@ def main() -> None:
     # Invariant : par défaut on conserve les UID précédents ; ils ne sont écrasés
     # qu'en cas de fetch IMAP réussi (sinon le menubar retirerait à tort les notifs).
     unread_zimbra_ids: list[str] = list(previous.get("unread_zimbra_ids", []))
-    # disabled = pas de compte configuré ; ok/error = tentative IMAP réelle.
+    # disabled = off / pas de compte ; ok/error = tentative IMAP réelle.
     zimbra_status: str = "disabled"
-    if z_user and z_pass:
+    if not COLLECT_ZIMBRA:
+        unread_zimbra = 0
+        unread_zimbra_ids = []
+        latest_unread_zimbra = None
+    elif z_user and z_pass:
         prev_z: dict = previous.get("latest_unread_zimbra") or {}
         try:
             z_count, z_latest, z_uids = fetch_zimbra_mailbox(z_user, z_pass)
