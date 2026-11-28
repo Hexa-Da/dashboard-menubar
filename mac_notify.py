@@ -164,15 +164,12 @@ def deliver(
     message: str,
     subtitle: str = "",
     *,
-    sound: bool = False,
     actionable: bool = False,
 ) -> bool:
     """Affiche une notification portant `identifier` (unique, pour suppression).
 
     Préconditions : `identifier` et `title` non vides ; à appeler depuis le
     main thread (le centre de notifications n'est pas thread-safe).
-    `sound` : joue le son système par défaut (aide à attirer l'attention quand
-    macOS livre la notif au Centre sans bannière).
     `actionable` : bouton d'action explicite « Ouvrir » ; sinon
     `hasActionButton=False` pour tenter de masquer le « Afficher » par défaut
     (un chrome système peut rester hors API).
@@ -195,9 +192,6 @@ def deliver(
     else:
         # Défaut Cocoa = YES (« Afficher ») ; on le coupe pour les notifs info.
         notif.setHasActionButton_(False)
-    if sound:
-        # Constante Cocoa ; string acceptée aussi par setSoundName_.
-        notif.setSoundName_("NSUserNotificationDefaultSoundName")
     center.deliverNotification_(notif)
     return True
 
