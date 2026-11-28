@@ -226,7 +226,7 @@ def remove_prefix(prefix: str) -> None:
     """Retire toutes les notifications dont l'identifier commence par `prefix`.
 
     Précondition : à appeler depuis le main thread. Utile pour les rappels
-    auth qui utilisent un id horodaté (`gws-auth-<epoch>`).
+    collecte qui utilisent un id horodaté (`update-fail-<epoch>`).
     """
     if not prefix:
         return

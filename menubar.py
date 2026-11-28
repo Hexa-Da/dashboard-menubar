@@ -57,10 +57,7 @@ _SCRIPT_DIR: str = os.path.dirname(os.path.abspath(__file__))
 DATA_FILE: str = os.path.join(_SCRIPT_DIR, "dashboard.json")
 REFRESH_INTERVAL: int = 10  # secondes entre deux relectures du JSON
 UPDATE_INTERVAL: int = 60  # secondes entre deux fetch gws (collecte des données)
-# Rappel notif auth si gws_auth_status reste en erreur (amorce / redémarrage).
-# Horloge monotonic dans _check_notifications (pas de NSTimer dédié).
-AUTH_REMIND_INTERVAL: int = 30 * 60
-AUTH_NOTIF_PREFIX: str = "gws-auth-"
+AUTH_NOTIF_ID: str = "gws-auth"
 # Rappel notif si la collecte périodique échoue (in-process).
 UPDATE_FAIL_REMIND_INTERVAL: int = 30 * 60
 UPDATE_FAIL_NOTIF_PREFIX: str = "update-fail-"
@@ -347,10 +344,7 @@ class DashboardMenubar(rumps.App):
         # État interne
         self._prev_event_key: Optional[tuple[str, str, str, str]] = None
         self._prev_gws_auth_status: Optional[str] = None
-        # Ancre monotonic du dernier rappel auth (amorce ou deliver) ;
-        # None = pas encore amorcé. Immune aux reset NSTimer wake/recover.
-        self._auth_remind_anchor: Optional[float] = None
-        # Collecte périodique en échec : sticky + rappel (cf. auth gws).
+        # Collecte périodique en échec : sticky + rappel.
         self._update_collect_failed: bool = False
         self._update_fail_remind_anchor: Optional[float] = None
         self._update_last_fail_msg: str = ""
@@ -560,25 +554,18 @@ class DashboardMenubar(rumps.App):
             _open_url(url)
 
     def _deliver_gws_auth_notif(self) -> None:
-        """Notif sticky « token Google expiré » (transition ou rappel 30 min).
+        """Notif « token Google expiré » à la transition ok→auth_error.
 
-        Id horodaté + son : même identifier + même texte ne re-affiche
-        souvent pas de bannière sous NSUserNotification (notifs livrées
-        silencieusement au Centre uniquement).
         No-op pendant warmup réveil (alertes setup silencieuses).
         """
         if not self._wake_ready:
             return
-        mac_notify.remove_prefix(AUTH_NOTIF_PREFIX)
-        stamp: str = time.strftime("%H:%M")
         mac_notify.deliver(
-            f"{AUTH_NOTIF_PREFIX}{int(time.time())}",
+            AUTH_NOTIF_ID,
             "🔑 Token Google expiré",
             "Exécuter : gws auth login",
-            f"Dashboard menubar · {stamp}",
-            sound=True,
+            "Dashboard menubar",
         )
-        self._auth_remind_anchor = time.monotonic()
 
     def _deliver_update_fail_notif(self, message: str) -> None:
         """Notif sticky « collecte en échec » (1er échec ou rappel 30 min).
@@ -667,7 +654,7 @@ class DashboardMenubar(rumps.App):
         self._wake_setup_gen += 1
         gen: int = self._wake_setup_gen
         # Retirer les bannières setup encore visibles (auth / collecte).
-        mac_notify.remove_prefix(AUTH_NOTIF_PREFIX)
+        mac_notify.remove(AUTH_NOTIF_ID)
         mac_notify.remove_prefix(UPDATE_FAIL_NOTIF_PREFIX)
         self._start_refresh_timer()
         self._start_update_timer()
@@ -701,11 +688,8 @@ class DashboardMenubar(rumps.App):
         data: dict = load_data()
         auth_status: str = str(data.get("gws_auth_status", "ok"))
         self._prev_gws_auth_status = auth_status
-        if auth_status == "auth_error":
-            self._auth_remind_anchor = time.monotonic()
-        else:
-            self._auth_remind_anchor = None
-            mac_notify.remove_prefix(AUTH_NOTIF_PREFIX)
+        if auth_status != "auth_error":
+            mac_notify.remove(AUTH_NOTIF_ID)
         if self._update_collect_failed:
             self._update_fail_remind_anchor = time.monotonic()
         self._run_update_once()
@@ -1134,10 +1118,8 @@ class DashboardMenubar(rumps.App):
         on peuple aussi `_active_*` sur le featured courant pour ne pas
         le « promouvoir » au tick suivant ; les passages suivants délèguent
         à `_sync_mail_notifications`.
-        Auth gws : même amorce (mémoriser sans notif), puis deliver/remove
-        sur transition ; rappel via ancre monotonic toutes les
-        AUTH_REMIND_INTERVAL s si l'erreur persiste (online). Ids
-        `gws-auth-<epoch>` + son pour forcer une alerte visible.
+        Auth gws : amorce sans notif, puis deliver/remove sur transition
+        ok↔auth_error uniquement (pas de rappel, pas de son).
         Collecte : rappel `update-fail-<epoch>` si `_update_collect_failed`
         (échec collecte) toutes les UPDATE_FAIL_REMIND_INTERVAL s.
         """
@@ -1210,8 +1192,6 @@ class DashboardMenubar(rumps.App):
             if self._prev_gws_auth_status is None:
                 # Amorce : pas de notif au démarrage même si déjà auth_error.
                 self._prev_gws_auth_status = auth_status
-                if auth_status == "auth_error":
-                    self._auth_remind_anchor = time.monotonic()
             elif offline:
                 # Hors ligne : pas de notif auth (défense en profondeur).
                 # On mémorise quand même le statut pour éviter un burst au retour.
@@ -1220,17 +1200,8 @@ class DashboardMenubar(rumps.App):
                 if auth_status == "auth_error":
                     self._deliver_gws_auth_notif()
                 elif self._prev_gws_auth_status == "auth_error":
-                    mac_notify.remove_prefix(AUTH_NOTIF_PREFIX)
-                    self._auth_remind_anchor = None
+                    mac_notify.remove(AUTH_NOTIF_ID)
                 self._prev_gws_auth_status = auth_status
-            elif (
-                not offline
-                and auth_status == "auth_error"
-                and self._auth_remind_anchor is not None
-                and (time.monotonic() - self._auth_remind_anchor)
-                >= AUTH_REMIND_INTERVAL
-            ):
-                self._deliver_gws_auth_notif()
 
         if (
             self._wake_ready
