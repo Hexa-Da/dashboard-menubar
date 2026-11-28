@@ -1,14 +1,10 @@
 #!/usr/bin/env python3
 """
-Dashboard Update — Collecte Calendar / Gmail / Zimbra
+Dashboard Update — Collecte Calendar / Gmail
 
-Collecte :
-  - Google Calendar et Gmail via gws CLI ;
-  - Zimbra (messagerie UL) via IMAP si COLLECT_ZIMBRA (sinon status disabled).
-
-Écrit le résultat dans dashboard.json, puis appelle summarize_mail.main()
-in-process si un dernier mail (Gmail ou Zimbra) n'a pas encore de résumé
-Azure OpenAI.
+Collecte Google Calendar et Gmail via gws CLI, écrit le résultat dans
+dashboard.json, puis appelle summarize_mail.main() in-process si le
+dernier mail Gmail n'a pas encore de résumé Azure OpenAI.
 
 Appelé in-process par menubar.py toutes les 1 min (ou manuellement :
 `python dashboard_update.py`).
@@ -31,15 +27,12 @@ from gws_errors import (
     parse_gws_auth_status_output,
 )
 from load_env import load_project_env
-from zimbra_unread import fetch_zimbra_mailbox
 
 load_project_env()
 
 DATA_FILE: str = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dashboard.json")
 MAX_EVENTS: int = 2
 MAX_UNREAD: int = 100
-# shortcut: IMAP UL injoignable / Sésame→Gmail ; True pour réactiver la collecte
-COLLECT_ZIMBRA: bool = False
 
 def _gws_env() -> dict:
     env: dict = os.environ.copy()
@@ -78,30 +71,17 @@ def _derive_connectivity(
     *,
     auth_precheck_error: bool,
     gmail_status: str,
-    zimbra_status: str,
     gws_auth_status: str,
 ) -> str:
     """Dérive connectivity online/offline pour dashboard.json.
 
-    offline = chaque source active a échoué, sauf preuve OAuth *dure*.
-    Sources actives : Gmail toujours ; Zimbra si configuré (pas disabled).
-
+    offline = Gmail en échec, sauf preuve OAuth *dure* ou sticky auth_error.
     Preuve dure = pré-check `auth status` (credentials absents / pas de
-    refresh). Les marqueurs API / un `auth_error` collant du JSON précédent
-    ne bloquent pas offline quand Zimbra (hors Google) est aussi en échec :
-    une coupure réseau produit souvent des sorties gws « auth-like » ou
-    conserve un faux auth_error après timeouts.
-    Sans Zimbra actif : auth_error (marqueurs ou sticky) → online.
+    refresh). Sans preuve auth, un échec Gmail est traité comme coupure
+    réseau.
     """
-    gmail_failed: bool = gmail_status == "error"
-    zimbra_active: bool = zimbra_status != "disabled"
-    zimbra_failed: bool = zimbra_status == "error"
-    all_failed: bool = gmail_failed and (not zimbra_active or zimbra_failed)
-    if not all_failed:
+    if gmail_status != "error":
         return "online"
-    # Échec croisé Gmail + Zimbra : le réseau prime sur un soft auth_error.
-    if zimbra_active and zimbra_failed and not auth_precheck_error:
-        return "offline"
     if auth_precheck_error or gws_auth_status == "auth_error":
         return "online"
     return "offline"
@@ -149,7 +129,7 @@ def main() -> None:
     gws_auth_status: str = "ok"
 
     if auth_precheck_error:
-        # Court-circuit Google : conserver l'état précédent, Zimbra continue.
+        # Court-circuit Google : conserver l'état précédent.
         gws_auth_status = "auth_error"
         gmail_status = "error"
         next_events = list(previous.get("next_events") or [])
@@ -282,58 +262,13 @@ def main() -> None:
                 if prev_latest.get("id") == first_msg_id:
                     latest_unread = prev_latest
 
-    # ── Zimbra (IMAP) ──
-    # Même philosophie que Gmail : en cas d'échec (login, réseau, IMAP off),
-    # on préserve l'état précédent plutôt que d'afficher 0 à tort.
-    # COLLECT_ZIMBRA False : pas d'IMAP, status disabled, champs vidés (pas de
-    # ghost summarize / badge). Code + credentials .env conservés.
-    z_user: Optional[str] = os.environ.get("ZIMBRA_USER")
-    z_pass: Optional[str] = os.environ.get("ZIMBRA_PASS")
-    unread_zimbra: int = int(previous.get("unread_zimbra", 0))
-    latest_unread_zimbra = previous.get("latest_unread_zimbra")
-    # Invariant : par défaut on conserve les UID précédents ; ils ne sont écrasés
-    # qu'en cas de fetch IMAP réussi (sinon le menubar retirerait à tort les notifs).
-    unread_zimbra_ids: list[str] = list(previous.get("unread_zimbra_ids", []))
-    # disabled = off / pas de compte ; ok/error = tentative IMAP réelle.
-    zimbra_status: str = "disabled"
-    if not COLLECT_ZIMBRA:
-        unread_zimbra = 0
-        unread_zimbra_ids = []
-        latest_unread_zimbra = None
-    elif z_user and z_pass:
-        prev_z: dict = previous.get("latest_unread_zimbra") or {}
-        try:
-            z_count, z_latest, z_uids = fetch_zimbra_mailbox(z_user, z_pass)
-            unread_zimbra = z_count
-            unread_zimbra_ids = z_uids
-            zimbra_status = "ok"
-            if z_latest is None:
-                latest_unread_zimbra = None
-            else:
-                z_dict: dict = {
-                    "id": z_latest["id"],
-                    "from": z_latest["from_"],
-                    "subject": z_latest["subject"],
-                    "snippet": z_latest["snippet"],
-                    "body": z_latest["body"],
-                }
-                # Même mail qu'avant : on garde le résumé déjà calculé.
-                if prev_z.get("id") == z_latest["id"] and prev_z.get("summary"):
-                    z_dict["summary"] = prev_z["summary"]
-                latest_unread_zimbra = z_dict
-        except Exception as e:
-            print(f"Zimbra error: {e}", file=sys.stderr)
-            zimbra_status = "error"
-            # fallback : valeurs précédentes déjà en place.
-
     # ── Connectivity (online / offline) ──
-    # Hors ligne = toutes les sources actives en échec sans preuve OAuth.
+    # Hors ligne = Gmail en échec sans preuve OAuth.
     # Dans ce cas on ne laisse pas gws_auth_status passer (ou rester promu)
     # à auth_error à cause du réseau — on conserve ok / précédent non-auth.
     connectivity: str = _derive_connectivity(
         auth_precheck_error=auth_precheck_error,
         gmail_status=gmail_status,
-        zimbra_status=zimbra_status,
         gws_auth_status=gws_auth_status,
     )
     if connectivity == "offline":
@@ -349,26 +284,22 @@ def main() -> None:
         "gws_auth_status": gws_auth_status,
         "connectivity": connectivity,
         "latest_unread": latest_unread,
-        "unread_zimbra": unread_zimbra,
-        "unread_zimbra_ids": unread_zimbra_ids,
-        "zimbra_status": zimbra_status,
-        "latest_unread_zimbra": latest_unread_zimbra,
         "last_updated": now_local,
     }
     _write_json_atomic(DATA_FILE, dashboard)
 
     print(f"OK — {len(next_events)} events, {unread_gmail} gmail, "
-          f"{unread_zimbra} zimbra, {connectivity}, {now_local}")
+          f"{connectivity}, {now_local}")
 
-    # ── Summarize latest mail via Azure OpenAI (Gmail + Zimbra) ──
-    # Appel in-process si l'un des deux derniers mails a un corps mais pas
-    # encore de résumé. stdout masqué (résumés hors journal de collecte).
+    # ── Summarize latest mail via Azure OpenAI ──
+    # Appel in-process si le dernier mail a un corps mais pas encore de
+    # résumé. stdout masqué (résumés hors journal de collecte).
     def _needs_summary(m) -> bool:
         return (isinstance(m, dict)
                 and not m.get("summary")
                 and bool(m.get("body") or m.get("snippet")))
 
-    if _needs_summary(latest_unread) or _needs_summary(latest_unread_zimbra):
+    if _needs_summary(latest_unread):
         try:
             with open(os.devnull, "w", encoding="utf-8") as devnull:
                 with contextlib.redirect_stdout(devnull):

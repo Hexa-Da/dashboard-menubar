@@ -1,12 +1,9 @@
 #!/usr/bin/env python3
 """
-Summarize Mail — Résume les derniers mails non lus via Azure OpenAI
+Summarize Mail — Résume le dernier mail non lu Gmail via Azure OpenAI
 
-Lit dashboard.json et, pour chaque boîte sans résumé existant :
-  - latest_unread (Gmail) ;
-  - latest_unread_zimbra (Zimbra).
-
-Demande un résumé court à Azure OpenAI (chat completions) et écrit
+Lit dashboard.json et, si `latest_unread` n'a pas encore de résumé,
+demande un résumé court à Azure OpenAI (chat completions) et écrit
 le champ `summary` dans le JSON.
 
 Appelé in-process par dashboard_update après chaque collecte
@@ -216,12 +213,10 @@ def main() -> None:
         data: dict = json.load(f)
 
     changed: bool = False
-    # On résume Gmail et Zimbra, mais seulement si pas déjà fait.
-    for key in ("latest_unread", "latest_unread_zimbra"):
-        latest: object = data.get(key)
-        if isinstance(latest, dict) and not latest.get("summary"):
-            if _summarize_one(latest):
-                changed = True
+    latest: object = data.get("latest_unread")
+    if isinstance(latest, dict) and not latest.get("summary"):
+        if _summarize_one(latest):
+            changed = True
 
     if changed:
         _write_json_atomic(DATA_FILE, data)

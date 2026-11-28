@@ -8,7 +8,7 @@ Comportement (aligné sur python-dotenv) :
   - valeurs entre guillemets simples ou doubles retirées.
 
 Précondition : appeler une fois au démarrage de chaque point d'entrée
-(menubar, dashboard_update, zimbra_unread) avant tout os.environ.get.
+(menubar, dashboard_update, summarize_mail) avant tout os.environ.get.
 """
 
 from __future__ import annotations
