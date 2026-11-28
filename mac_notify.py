@@ -222,26 +222,6 @@ def remove(identifier: str) -> None:
             center.removeDeliveredNotification_(notif)
 
 
-def remove_prefix(prefix: str) -> None:
-    """Retire toutes les notifications dont l'identifier commence par `prefix`.
-
-    Précondition : à appeler depuis le main thread. Utile pour les rappels
-    collecte qui utilisent un id horodaté (`update-fail-<epoch>`).
-    """
-    if not prefix:
-        return
-    center: Optional[NSUserNotificationCenter] = _center()
-    if center is None:
-        return
-    delivered: Optional[list] = center.deliveredNotifications()
-    if not delivered:
-        return
-    for notif in delivered:
-        ident = notif.identifier()
-        if ident and ident.startswith(prefix):
-            center.removeDeliveredNotification_(notif)
-
-
 def remove_all() -> None:
     """Retire toutes les notifications délivrées par ce process.
 

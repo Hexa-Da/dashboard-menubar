@@ -58,9 +58,7 @@ DATA_FILE: str = os.path.join(_SCRIPT_DIR, "dashboard.json")
 REFRESH_INTERVAL: int = 10  # secondes entre deux relectures du JSON
 UPDATE_INTERVAL: int = 60  # secondes entre deux fetch gws (collecte des données)
 AUTH_NOTIF_ID: str = "gws-auth"
-# Rappel notif si la collecte périodique échoue (in-process).
-UPDATE_FAIL_REMIND_INTERVAL: int = 30 * 60
-UPDATE_FAIL_NOTIF_PREFIX: str = "update-fail-"
+UPDATE_FAIL_NOTIF_ID: str = "update-fail"
 # Nb max de ticks de refresh pendant lesquels on diffère une notif mail en
 # attendant le résumé IA. Garde-fou : au-delà, on notifie quand même
 # (si Azure OpenAI échoue, ne jamais notifier serait pire). ~2 min à 10 s/tick.
@@ -344,9 +342,8 @@ class DashboardMenubar(rumps.App):
         # État interne
         self._prev_event_key: Optional[tuple[str, str, str, str]] = None
         self._prev_gws_auth_status: Optional[str] = None
-        # Collecte périodique en échec : sticky + rappel.
+        # Collecte périodique en échec : sticky menu ⚠️ + 1ère bannière.
         self._update_collect_failed: bool = False
-        self._update_fail_remind_anchor: Optional[float] = None
         self._update_last_fail_msg: str = ""
 
         # Notifications natives par source (cf. mac_notify) :
@@ -568,38 +565,32 @@ class DashboardMenubar(rumps.App):
         )
 
     def _deliver_update_fail_notif(self, message: str) -> None:
-        """Notif sticky « collecte en échec » (1er échec ou rappel 30 min).
+        """Notif « collecte en échec » au premier échec (sans son ni rappel).
 
-        Précondition : main thread. Id horodaté + son (même motif que auth).
-        No-op pendant warmup réveil (alertes setup silencieuses).
+        Précondition : main thread. No-op pendant warmup réveil.
         """
         if not self._wake_ready:
             return
         detail: str = (message or "Collecte impossible").strip()[:150]
-        mac_notify.remove_prefix(UPDATE_FAIL_NOTIF_PREFIX)
-        stamp: str = time.strftime("%H:%M")
         mac_notify.deliver(
-            f"{UPDATE_FAIL_NOTIF_PREFIX}{int(time.time())}",
+            UPDATE_FAIL_NOTIF_ID,
             "⚠️ Collecte dashboard en échec",
             detail,
-            f"Dashboard menubar · {stamp}",
-            sound=True,
+            "Dashboard menubar",
         )
         self._update_collect_failed = True
         self._update_last_fail_msg = detail
-        self._update_fail_remind_anchor = time.monotonic()
 
     def _clear_update_fail_notif(self) -> None:
-        """Retire les notifs collecte en échec (main thread)."""
-        mac_notify.remove_prefix(UPDATE_FAIL_NOTIF_PREFIX)
+        """Retire la notif collecte en échec (main thread)."""
+        mac_notify.remove(UPDATE_FAIL_NOTIF_ID)
         self._update_collect_failed = False
-        self._update_fail_remind_anchor = None
         self._update_last_fail_msg = ""
 
     def _note_update_collect_result(self, status: str, err_msg: str = "") -> None:
         """Applique le résultat d'une collecte sur l'état sticky (main thread).
 
-        Premier échec → bannière ; échecs suivants → rappel via refresh.
+        Premier échec → bannière ; échecs suivants → mémoriser seulement.
         Succès → clear. Pendant warmup réveil : mémoriser sans bannière.
         """
         if status == "ok":
@@ -655,7 +646,7 @@ class DashboardMenubar(rumps.App):
         gen: int = self._wake_setup_gen
         # Retirer les bannières setup encore visibles (auth / collecte).
         mac_notify.remove(AUTH_NOTIF_ID)
-        mac_notify.remove_prefix(UPDATE_FAIL_NOTIF_PREFIX)
+        mac_notify.remove(UPDATE_FAIL_NOTIF_ID)
         self._start_refresh_timer()
         self._start_update_timer()
         self._on_refresh_tick(None)
@@ -690,8 +681,6 @@ class DashboardMenubar(rumps.App):
         self._prev_gws_auth_status = auth_status
         if auth_status != "auth_error":
             mac_notify.remove(AUTH_NOTIF_ID)
-        if self._update_collect_failed:
-            self._update_fail_remind_anchor = time.monotonic()
         self._run_update_once()
 
     def _prevent_app_nap(self) -> None:
@@ -1118,10 +1107,8 @@ class DashboardMenubar(rumps.App):
         on peuple aussi `_active_*` sur le featured courant pour ne pas
         le « promouvoir » au tick suivant ; les passages suivants délèguent
         à `_sync_mail_notifications`.
-        Auth gws : amorce sans notif, puis deliver/remove sur transition
-        ok↔auth_error uniquement (pas de rappel, pas de son).
-        Collecte : rappel `update-fail-<epoch>` si `_update_collect_failed`
-        (échec collecte) toutes les UPDATE_FAIL_REMIND_INTERVAL s.
+        Auth gws / collecte : amorce sans notif, puis une bannière silencieuse
+        à la transition (pas de rappel).
         """
         gmail_ids: set[str] = {str(x) for x in data.get("unread_gmail_ids", []) if x}
 
@@ -1202,17 +1189,6 @@ class DashboardMenubar(rumps.App):
                 elif self._prev_gws_auth_status == "auth_error":
                     mac_notify.remove(AUTH_NOTIF_ID)
                 self._prev_gws_auth_status = auth_status
-
-        if (
-            self._wake_ready
-            and self._update_collect_failed
-            and self._update_fail_remind_anchor is not None
-            and (time.monotonic() - self._update_fail_remind_anchor)
-            >= UPDATE_FAIL_REMIND_INTERVAL
-        ):
-            self._deliver_update_fail_notif(
-                self._update_last_fail_msg or "Collecte impossible"
-            )
 
 if __name__ == "__main__":
     _hide_dock_icon()
