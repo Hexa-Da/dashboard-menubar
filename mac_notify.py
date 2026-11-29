@@ -27,6 +27,7 @@ from Foundation import (
     NSBundle,
     NSObject,
     NSUserNotification,
+    NSUserNotificationAction,
     NSUserNotificationCenter,
 )
 
@@ -38,9 +39,11 @@ _ACTIVATE_LOG: str = os.path.join(_SCRIPT_DIR, "logs", "notif-activate.log")
 _ACTIVATION_NONE: int = 0
 _ACTIVATION_CONTENTS_CLICKED: int = 1
 _ACTIVATION_ACTION_BUTTON_CLICKED: int = 2
+_ACTIVATION_ADDITIONAL_ACTION_CLICKED: int = 4
 
 # Retenus explicitement : le centre ne garde qu'une référence faible au délégué.
-_activation_handler: Optional[Callable[[str], None]] = None
+# Handler : (notif_identifier, action_identifier) — action vide = corps / « Ouvrir ».
+_activation_handler: Optional[Callable[[str, str], None]] = None
 _delegate_ref: Optional[NSObject] = None
 
 
@@ -67,18 +70,32 @@ class _ActivationDelegate(NSObject):
     ) -> None:
         ident = ""
         activation = -1
+        action = ""
         try:
             raw_id = notification.identifier()
             ident = str(raw_id) if raw_id else ""
             activation = int(notification.activationType())
+            if activation == _ACTIVATION_ADDITIONAL_ACTION_CLICKED:
+                extra = notification.additionalActivationAction()
+                if extra is not None:
+                    raw_action = extra.identifier()
+                    action = str(raw_action) if raw_action else ""
         except (AttributeError, TypeError, ValueError) as exc:
             _log_activate(f"activate_error err={exc!r}")
             return
 
-        _log_activate(f"activate id={ident!r} type={activation}")
+        _log_activate(
+            f"activate id={ident!r} type={activation} action={action!r}"
+        )
 
-        # type 0 = None (pas un vrai clic utile) ; le reste (1/2/autres) → handler.
+        # type 0 = None (pas un vrai clic utile) ; le reste (1/2/4/…) → handler.
         if activation == _ACTIVATION_NONE:
+            return
+        if (
+            activation == _ACTIVATION_ADDITIONAL_ACTION_CLICKED
+            and not action
+        ):
+            _log_activate("activate_ignored empty_additional_action")
             return
 
         handler = _activation_handler
@@ -89,20 +106,23 @@ class _ActivationDelegate(NSObject):
             _log_activate("activate_ignored empty_id")
             return
         try:
-            handler(ident)
-            _log_activate(f"handler_ok id={ident!r}")
+            handler(ident, action)
+            _log_activate(f"handler_ok id={ident!r} action={action!r}")
         except Exception as exc:  # noqa: BLE001 — log diagnostic, ne pas crasher Cocoa
-            _log_activate(f"handler_error id={ident!r} err={exc!r}")
+            _log_activate(
+                f"handler_error id={ident!r} action={action!r} err={exc!r}"
+            )
 
 
 def set_activation_handler(
-    handler: Optional[Callable[[str], None]],
+    handler: Optional[Callable[[str, str], None]],
 ) -> bool:
     """Branche (ou retire) le callback au clic / bouton d'action.
 
-    Précondition : main thread. `handler` reçoit l'`identifier` de la notif
-    activée. Passer `None` pour désinstaller. Retour : False si le centre
-    est indisponible.
+    Précondition : main thread. `handler(notif_id, action_id)` — `action_id`
+    vide pour clic corps / « Ouvrir », sinon l'id d'une `additionalActions`.
+    Passer `None` pour désinstaller. Retour : False si le centre est
+    indisponible.
     """
     global _activation_handler, _delegate_ref
     center: Optional[NSUserNotificationCenter] = _center()
@@ -165,6 +185,7 @@ def deliver(
     subtitle: str = "",
     *,
     actionable: bool = False,
+    actions: Optional[list[tuple[str, str]]] = None,
 ) -> bool:
     """Affiche une notification portant `identifier` (unique, pour suppression).
 
@@ -173,6 +194,7 @@ def deliver(
     `actionable` : bouton d'action explicite « Ouvrir » ; sinon
     `hasActionButton=False` pour tenter de masquer le « Afficher » par défaut
     (un chrome système peut rester hors API).
+    `actions` : options du chevron (`(id, titre)`), via `additionalActions`.
     Retour : True si remise au centre, False si le centre est indisponible
     (process sans bundle utilisable, p. ex.).
     """
@@ -192,6 +214,14 @@ def deliver(
     else:
         # Défaut Cocoa = YES (« Afficher ») ; on le coupe pour les notifs info.
         notif.setHasActionButton_(False)
+    if actions:
+        notif.setAdditionalActions_(
+            [
+                NSUserNotificationAction.actionWithIdentifier_title_(aid, title_)
+                for aid, title_ in actions
+                if aid and title_
+            ]
+        )
     center.deliverNotification_(notif)
     return True
 
@@ -228,10 +258,10 @@ def remove_all() -> None:
 
 
 def _selftest() -> None:
-    """Test manuel : notif actionable ; cliquer « Ouvrir » puis Ctrl-C.
+    """Test manuel : notif actionable + chevron ; puis Ctrl-C.
 
     Lancer : `venv/bin/python3 mac_notify.py`
-    Observer `logs/notif-activate.log` et l'ouverture du navigateur.
+    Observer `logs/notif-activate.log` (action= mark|trash|'').
     """
     import subprocess
 
@@ -242,21 +272,28 @@ def _selftest() -> None:
         NSApplicationActivationPolicyAccessory
     )
 
-    def _on_activate(ident: str) -> None:
-        print(f"handler called: {ident}")
+    def _on_activate(ident: str, action: str) -> None:
+        print(f"handler called: id={ident!r} action={action!r}")
+        if action:
+            return
         subprocess.run(
             ["open", "https://mail.google.com/mail/u/0/#inbox"],
             check=False,
         )
+
+    # Garde-fou : construire des actions Cocoa sans délivrer.
+    probe = NSUserNotificationAction.actionWithIdentifier_title_("mark", "Marquer lu")
+    assert probe is not None and str(probe.identifier()) == "mark"
 
     ok_handler: bool = set_activation_handler(_on_activate)
     print(f"set_activation_handler -> {ok_handler}")
     ok: bool = deliver(
         "selftest-click",
         title="Test clic mac_notify",
-        message="Cliquer « Ouvrir » (pas seulement Afficher). Ctrl-C pour quitter.",
+        message="Ouvrir, ou chevron → Marquer lu / Corbeille. Ctrl-C pour quitter.",
         subtitle="Selftest",
         actionable=True,
+        actions=[("mark", "Marquer lu"), ("trash", "Corbeille")],
     )
     print(f"deliver -> {ok}")
     if not ok:

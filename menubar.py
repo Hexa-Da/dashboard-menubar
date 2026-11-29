@@ -83,6 +83,11 @@ ICON_MENUBAR_HEIGHT: float = 21.0  # hauteur cible ; la largeur suit le ratio du
 
 URL_GOOGLE_CALENDAR: str = "https://calendar.google.com/calendar/u/0/r"
 URL_GMAIL: str = "https://mail.google.com/mail/u/0/#inbox"
+# Chevron notif mail → mêmes actions que le menu (ids = activation action).
+GMAIL_NOTIF_ACTIONS: list[tuple[str, str]] = [
+    ("mark", "Marquer lu"),
+    ("trash", "Corbeille"),
+]
 
 _WEEKDAYS_FR: tuple[str, ...] = (
     "Lundi", "Mardi", "Mercredi", "Jeudi",
@@ -537,11 +542,21 @@ class DashboardMenubar(rumps.App):
         """Tick du timer d'update (main thread) → lance un fetch en fond."""
         self._run_update_once()
 
-    def _on_notification_activate(self, identifier: str) -> None:
-        """Clic / Afficher sur une notif → page web générique (même URLs que le menu).
+    def _on_notification_activate(self, identifier: str, action: str) -> None:
+        """Clic / « Ouvrir » / chevron sur une notif.
 
+        `action` vide → page web générique (même URLs que le menu).
+        `mark` / `trash` sur `gmail-current` → mêmes workers que le menu.
         Ids hors mapping (auth, collecte, update-status) : no-op volontaire.
         """
+        if identifier == "gmail-current" and action == "mark":
+            self.mark_gmail_featured(None)
+            return
+        if identifier == "gmail-current" and action == "trash":
+            self.trash_gmail_featured(None)
+            return
+        if action:
+            return
         url_by_id: dict[str, str] = {
             "gmail-current": URL_GMAIL,
             "event-current": URL_GOOGLE_CALENDAR,
@@ -1077,7 +1092,14 @@ class DashboardMenubar(rumps.App):
 
             # Émission (résumé prêt, ou pas de résumé attendu, ou garde-fou atteint).
             title, subtitle, message = _mail_notification_content(source_label, latest)
-            mac_notify.deliver(notif_id, title, message, subtitle, actionable=True)
+            mac_notify.deliver(
+                notif_id,
+                title,
+                message,
+                subtitle,
+                actionable=True,
+                actions=GMAIL_NOTIF_ACTIONS if prefix == "gmail" else None,
+            )
             seen.update(current_ids)
             emitted_id: str = latest_id or (next(iter(new_ids)) if new_ids else "")
             return emitted_id, subtitle, 0, True
@@ -1093,7 +1115,12 @@ class DashboardMenubar(rumps.App):
             if subtitle != last_body:
                 if banner_live:
                     mac_notify.deliver(
-                        notif_id, title, message, subtitle, actionable=True
+                        notif_id,
+                        title,
+                        message,
+                        subtitle,
+                        actionable=True,
+                        actions=GMAIL_NOTIF_ACTIONS if prefix == "gmail" else None,
                     )
                 return active_id, subtitle, 0, banner_live
 
